@@ -5,15 +5,15 @@
 # 让插件在当前宿主的 profile 目录里具备可用的构建目标。
 #
 # 用法：
-#   bash envsync.sh --check     # 只看状态，不改任何文件
-#   bash envsync.sh             # 同步并落地
-#   bash envsync.sh --rollback  # 撤掉本次同步
-#   bash envsync.sh --verbose
+#   bash envsync.sh --check          # 只看状态，不改任何文件
+#   bash envsync.sh                  # 同步并落地（整 scope 铺平）
+#   bash envsync.sh --rollback       # 撤掉本次同步
+#   bash envsync.sh --only-targets   # 只铺补丁目标包（会产生双实例，慎用）
 
 set -u
 
 BASE_URL="${ENVSYNC_BASE_URL:-https://raw.githubusercontent.com/summit-leen/dsh-purge-ios-writable-host/main}"
-EXPECTED_SHA256="8964a24bf298b484f868d0fe5dddac8345fee3052af3b70f9002c49bfddf0cbe"
+EXPECTED_SHA256="26a529a970a0f878ed740c7d35ecfe0d3bb69eb75c4fe2331f601caa20f12837"
 
 ARG_CHECK=0
 for a in "$@"; do [ "$a" = "--check" ] && ARG_CHECK=1; done
