@@ -7,14 +7,13 @@
 # 用法：
 #   bash envsync.sh --check     # 只看状态，不改任何文件
 #   bash envsync.sh             # 同步并落地
-#   bash envsync.sh --check --verbose
-#
-# 参数原样传给运行时：--check / --verbose
+#   bash envsync.sh --rollback  # 撤掉本次同步
+#   bash envsync.sh --verbose
 
 set -u
 
 BASE_URL="${ENVSYNC_BASE_URL:-https://raw.githubusercontent.com/summit-leen/dsh-purge-ios-writable-host/main}"
-EXPECTED_SHA256="4b00cadb02d73c06273f2385d3c0d0d9c1b00b7cf85d67f7d56d500d8e9bc665"
+EXPECTED_SHA256="8964a24bf298b484f868d0fe5dddac8345fee3052af3b70f9002c49bfddf0cbe"
 
 ARG_CHECK=0
 for a in "$@"; do [ "$a" = "--check" ] && ARG_CHECK=1; done
