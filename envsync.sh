@@ -38,7 +38,7 @@ trap cleanup EXIT INT TERM
 
 PAYLOAD="$TMPD/envsync.b64"
 
-# 1. 取包：优先本仓库 dist/，其次远端
+# 1. 取包（分两片，避免单文件太大）
 SELF_DIR=""
 for cand in "${BASH_SOURCE[0]:-}" "$0"; do
   [ -n "$cand" ] || continue
@@ -48,20 +48,29 @@ for cand in "${BASH_SOURCE[0]:-}" "$0"; do
   [ -n "$SELF_DIR" ] && break
 done
 [ -n "$SELF_DIR" ] || SELF_DIR="$PWD"
-if [ -f "$SELF_DIR/dist/envsync.b64" ]; then
-  cat "$SELF_DIR/dist/envsync.b64" > "$PAYLOAD" || die "读取 dist/envsync.b64 失败"
-  info "包: 本地 dist/envsync.b64"
-else
-  info "包: ${BASE_URL}/dist/envsync.b64"
-  if command -v curl >/dev/null 2>&1; then
-    curl -fsSL --max-time 120 -o "$PAYLOAD" "$BASE_URL/dist/envsync.b64" || \
-      die "下载失败（网络或仓库分支名不符）"
-  elif command -v wget >/dev/null 2>&1; then
-    wget -q -T 120 -O "$PAYLOAD" "$BASE_URL/dist/envsync.b64" || die "下载失败"
-  else
-    die "需要 curl 或 wget"
+
+PARTS="part1 part2"
+fetch_part() {
+  if [ -n "$SELF_DIR" ] && [ -f "$SELF_DIR/dist/envsync.b64.$1" ]; then
+    cat "$SELF_DIR/dist/envsync.b64.$1" > "$2"
+    return 0
   fi
-fi
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL --max-time 120 -o "$2" "$BASE_URL/dist/envsync.b64.$1"
+    return $?
+  fi
+  if command -v wget >/dev/null 2>&1; then
+    wget -q -T 120 -O "$2" "$BASE_URL/dist/envsync.b64.$1"
+    return $?
+  fi
+  return 1
+}
+: > "$PAYLOAD"
+for part in $PARTS; do
+  fetch_part "$part" "$TMPD/$part" || die "取包失败：$part（网络或仓库分支名不符）"
+  cat "$TMPD/$part" >> "$PAYLOAD" || die "拼接 $part 失败"
+done
+info "包: ${BASE_URL}/dist/envsync.b64.part1 + part2"
 
 # 2. 校验
 GOT=""
