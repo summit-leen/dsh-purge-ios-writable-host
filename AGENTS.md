@@ -21,7 +21,19 @@ node /tmp/patch-report.mjs
 - 需要机器可读：`node /tmp/patch-report.mjs --json`
 - 只看没落地的：`node /tmp/patch-report.mjs --only pending,drifted`
 
-退出码：`0` 没有 pending/drifted；`1` 仍有未落地项；`2` 没找到插件；`3` 插件依赖不全。
+退出码：`0` 没有 pending/drifted；`1` 仍未落地（包括「profile 里还没有副本、宿主根未解析」这种情况）；`2` 没找到插件；`3` 插件依赖不全。
+
+> 注意：铺之前宿主根是 `/opt/...`，脚本会直接报「宿主根未解析」并退出 1 —— 那不是「全部落地」，是「还没铺」。
+
+**网络取不到 raw 时**（`curl: (1) Network error ...`）改用 GitHub API，等价：
+
+```sh
+curl -fsSL -H "Accept: application/vnd.github.raw" \
+  "https://api.github.com/repos/summit-leen/dsh-purge-ios-writable-host/contents/tools/patch-report.mjs?ref=main" \
+  -o /tmp/patch-report.mjs
+```
+
+`envsync.sh` 同理把 `contents/tools/patch-report.mjs` 换成 `contents/envsync.sh`。
 
 ## 2. 判定：要不要落地
 
@@ -63,15 +75,37 @@ bash /tmp/envsync.sh             # 整 scope 铺平 + 依赖闭包 + 两道闸�
 ## 4. 自检
 
 ```sh
-node /tmp/patch-report.mjs        # 期望：pending 0；宿主根指向 ~/profiles/...
+node /tmp/patch-report.mjs        # 期望：pending 0、drifted 0；宿主根指向 ~/profiles/...
 bash /tmp/envsync.sh --check      # 期望：包体 N/N、解析入口/面板入口 已对齐、退出码 0
 ```
 
 三项都过才算完成：
 
-1. `patch-report` 的 `pending` 与 `drifted` 都是 0（`missing_file` / `na` / `skipped` / `disabled` 不是失败，是「本机没有那个文件 / 平台不适用 / 插件自己关掉的」）；
+1. `patch-report` 的 `pending` 与 `drifted` 都是 0（`missing_file` / `na` / `skipped` / `disabled` / `unlisted` 不是失败，是「本机没有那个文件 / 平台不适用 / 插件自己关掉的 / 不在任何层」）；
 2. `envsync.sh --check` 退出码 0；
 3. 宿主重启后进对话正常（不再出现 `prompt section ... already registered`）。
+
+## 4.1 如果 envsync.sh 取包失败（网络）
+
+分片可以手工取，取完必须校验拼接后的 sha256，再解包执行（与 `envsync.sh` 第 2–3 步等价）：
+
+```sh
+BASE=https://raw.githubusercontent.com/summit-leen/dsh-purge-ios-writable-host/main
+curl -fsSL -o /tmp/p1 "$BASE/dist/envsync.b64.part1"
+curl -fsSL -o /tmp/p2 "$BASE/dist/envsync.b64.part2"
+cat /tmp/p1 /tmp/p2 > /tmp/envsync.b64
+sha256sum /tmp/envsync.b64     # 必须等于 envsync.sh 里写死的 EXPECTED_SHA256
+```
+
+再解包执行（与 `envsync.sh` 内部完全一致）：
+
+```sh
+node -e 'const fs=require("fs"),z=require("zlib");const b=fs.readFileSync("/tmp/envsync.b64","utf8").replace(/\s+/g,"");fs.writeFileSync("/tmp/envsync-run.mjs",z.gunzipSync(Buffer.from(b,"base64")))'
+node /tmp/envsync-run.mjs --check
+node /tmp/envsync-run.mjs
+```
+
+sha 对不上就停 —— 说明包在传输中被改过或取错了分支，不要执行。
 
 ## 5. 出问题时
 
