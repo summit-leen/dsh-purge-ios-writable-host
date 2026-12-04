@@ -5,9 +5,9 @@
 # 让插件在当前宿主的 profile 目录里具备可用的构建目标。
 #
 # 用法：
-#   bash envsync.sh --check          # 只看状态，不改任何文件
-#   bash envsync.sh                  # 同步并落地（整 scope 铺平）
-#   bash envsync.sh --rollback       # 撤掉本次同步
+#   bash envsync.sh --check     # 只看状态，不改任何文件
+#   bash envsync.sh             # 同步并落地
+#   bash envsync.sh --rollback  # 撤掉本次同步
 #   bash envsync.sh --only-targets   # 只铺补丁目标包（会产生双实例，慎用）
 
 set -u
@@ -49,6 +49,8 @@ for cand in "${BASH_SOURCE[0]:-}" "$0"; do
 done
 [ -n "$SELF_DIR" ] || SELF_DIR="$PWD"
 
+DSH_HOME="${DSH_HOME:-$HOME/.dsh}"
+CACHE="$DSH_HOME/dsh-purge-shadow/envsync-payload.cache"
 PARTS="part1 part2"
 fetch_part() {
   if [ -n "$SELF_DIR" ] && [ -f "$SELF_DIR/dist/envsync.b64.$1" ]; then
@@ -65,12 +67,30 @@ fetch_part() {
   fi
   return 1
 }
+
+# 取不到远端时用上一次成功落地时缓存下来的包（仍按 EXPECTED_SHA256 校验，不信任未校验内容）。
+use_cache() {
+  [ -f "$CACHE" ] || return 1
+  info "网络不可用，改用本地缓存: $CACHE"
+  cat "$CACHE" > "$PAYLOAD" || return 1
+  return 0
+}
+
 : > "$PAYLOAD"
+FETCH_OK=1
 for part in $PARTS; do
-  fetch_part "$part" "$TMPD/$part" || die "取包失败：$part（网络或仓库分支名不符）"
-  cat "$TMPD/$part" >> "$PAYLOAD" || die "拼接 $part 失败"
+  if fetch_part "$part" "$TMPD/$part"; then
+    cat "$TMPD/$part" >> "$PAYLOAD" || { FETCH_OK=0; break; }
+  else
+    FETCH_OK=0
+    break
+  fi
 done
-info "包: ${BASE_URL}/dist/envsync.b64.part1 + part2"
+if [ "$FETCH_OK" = "1" ]; then
+  info "包: ${BASE_URL}/dist/envsync.b64.part1 + part2"
+else
+  use_cache || die "取包失败：$part（网络或仓库分支名不符），且本地无缓存"
+fi
 
 # 2. 校验
 GOT=""
@@ -91,6 +111,10 @@ const zlib = require("node:zlib");
 const b64 = fs.readFileSync(process.env.ENVSYNC_PAYLOAD, "utf8").replace(/\s+/g, "");
 fs.writeFileSync(process.env.ENVSYNC_BODY, zlib.gunzipSync(Buffer.from(b64, "base64")));
 ' || die "解包失败"
+
+# 缓存一份已校验通过的包，供下次断网时 --check / 重跑使用
+mkdir -p "$(dirname "$CACHE")" 2>/dev/null || true
+cp "$PAYLOAD" "$CACHE" 2>/dev/null || true
 
 info ""
 "$NODE" "$TMPD/run.mjs" "$@"
