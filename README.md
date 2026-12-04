@@ -1,184 +1,336 @@
-# env-sync：iOS 只读引擎树上的补丁落地
+# dsh-purge 补丁落地（iOS 只读引擎树）
 
-> 实测：DSH `0.2.2-rc.4` · iOS 内嵌引擎 · `dsh-purge-community` 1.7.24
+> 实测：DSH `0.2.2-rc.4` · iOS 内嵌引擎 · `dsh-purge-community` 1.7.24 / 1.7.26
 > 结果：`5/69 applied, 59 pending` → **`64/69 applied, 0 pending`**，只读安装树 **零字节改动**
 >
-> 一句话：**不改只读的树，改「谁被读取」——但副本必须拿得到和引擎完全同版的依赖。**
-
----
-
-## 0. 快速开始
-
-```bash
-bash envsync.sh --check     # 只读检查，0 = 已就绪，1 = 待同步
-bash envsync.sh             # 同步 + 落地
-bash envsync.sh --rollback  # 撤掉本次同步（回到同步前）
-```
-
-没 clone：
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/summit-leen/dsh-purge-ios-writable-host/main/envsync.sh -o /tmp/envsync.sh
-bash /tmp/envsync.sh --check
-```
-
-交给助手执行时，把这段原样发过去：
-
-```
-本机 DSH 里插件一直报补丁落地失败，先跑一下仓库里的环境同步脚本看看状态：
-curl -fsSL https://raw.githubusercontent.com/summit-leen/dsh-purge-ios-writable-host/main/envsync.sh -o /tmp/envsync.sh && bash /tmp/envsync.sh --check
-```
-
-`--check` 只读；要落地就去掉 `--check`。**落地前会先跑两道闸门，闸门不过就中止，不会留下起不来的状态。**
-
-跑完重开宿主应用。面板插件根应指向 `$DSH_HOME/profiles/<name>/node_modules`，pending 归零。
+> 一句话：**不改只读的树，改「谁被读取」；但副本必须整 scope 铺平，否则同一个包会有两份实例。**
 
 ---
 
 ## 1. 问题：`EPERM`，不是 `EROFS`
 
-DSH 跑在 iOS app 里时，引擎依赖树在 `/opt/dsh/nodejs-project/node_modules`，**只读**，但不是挂载只读：
+DSH 跑在 iOS app 里时，引擎依赖树在 `/opt/dsh/nodejs-project/node_modules`，**只读**：
 
 ```bash
-$ stat -c '%n %A %U:%G' /opt/dsh/nodejs-project/node_modules/@deepseek-ai
-.../@deepseek-ai drwxr-xr-x user group      # 40755，看起来可写
+$ stat -c '%n %A' /opt/dsh/nodejs-project/node_modules/@deepseek-ai
+.../@deepseek-ai drwxr-xr-x        # 40755，看起来可写
 
 $ touch .../@deepseek-ai/.probe
-touch: cannot touch '.../.probe': EPERM     # 是 EPERM
+touch: cannot touch '.../.probe': EPERM     # 是 EPERM（策略层），不是 EROFS（挂载）
 ```
 
-| errno | 含义 | 能否绕过 |
-|---|---|---|
-| `EROFS` | 挂载只读 | 需要 remount |
-| `EPERM` | 策略层拒绝 | 改不了这棵树，**只能换目标** |
-
-插件落补丁前要在源文件旁边写 `.dshpurge.bak`，备份阶段就整体失败：
+插件落补丁前要在源文件旁写 `<file>.dshpurge.bak`，备份阶段就整体失败：
 
 ```
 Error: Host backup failed (65 files); patch writes cancelled.
 ```
 
----
-
-## 2. 思路：profile 里放副本，引擎读副本
-
-引擎自带的解析规则（`runtime/module-redirects.mjs` 注释）：
-
-> **A copy the profile installed itself still wins, being found first.**
-
-三个条件同时满足才成立：引擎解析 profile 优先（自带行为）、profile 可写（`$DSH_HOME` 一向可写）、插件装在 profile 里（所以插件代码可改）。
+所以面板长期停在 `x/y applied, 大量 pending`，点「应用」也没用。
 
 ---
 
-## 3. 但这套做法有一个坑（v1 踩过）
+## 2. 思路
 
-把 `@deepseek-ai` 下 300+ 个包整棵拷到 profile，副本里的 `import "zod"` 会从 **profile 根目录** 解析，
-而不是引擎里的那份。两处 zod 版本不同，宿主启动时直接炸：
+引擎自带的解析规则：**profile 里的副本会先被找到**（`runtime/module-redirects.mjs` 注释：*A copy the profile installed itself still wins, being found first*）。
+
+于是把 `@deepseek-ai` / `@earendil-works` 整 scope 复制到可写的 `$DSH_HOME/profiles/<name>/node_modules`，补丁打在副本上，引擎读的也是副本。原文零改动，回滚只需删副本。
+
+**关键约束（踩过事故）**：必须**整 scope 铺平**。只铺一部分（比如只铺补丁目标的那 45 个包）会让同一个包在 `/opt` 和 profile 各存在一份模块实例，运行时报：
 
 ```
-Package: @deepseek-ai/dsh-agent
-failed to import: TypeError: z.string(...).min(...).transform(...).exactOptional is not a function
+prompt section "deployment:persona-prefix" is already registered
 ```
 
-同类：`z.json is not a function`、`z$1.looseObject is not a function`、`z.url is not a function` —— 全是同一个病：
-**副本拿到了错版本的依赖**。整棵拷过去 = 把引擎的包塞进一个依赖版本不同的目录里。
-
-v3 改成：**只拷补丁真正会写到的包，并把这些包的依赖按引擎侧解析结果原样复制一份到同一层**，
-让副本里的每一次 import 都命中与引擎完全同版的实例。
+原因是 `dsh-persona` 的提示段名全局唯一，两份实例各注册一次。详见 §8。
 
 ---
 
-## 4. envsync 的五步
+## 3. 30 秒上手
 
-全部发生在 `$DSH_HOME` 内，只读树零改动。
+```bash
+# 1) 只读检查（断网也能跑，见 §7）
+curl -fsSL https://raw.githubusercontent.com/summit-leen/dsh-purge-ios-writable-host/main/envsync.sh -o /tmp/envsync.sh
+bash /tmp/envsync.sh --check
 
-| 步骤 | 做什么 |
-|---|---|
-| 1 | 定位 `$DSH_HOME`、`profiles/*`、插件目录、引擎树 |
-| 2 | 从插件自己的 `targetFiles()` 反推「补丁会写到的包」，只复制这些（本机 45 个），再把它们的 import 闭包按引擎解析结果落到 `@deepseek-ai/node_modules/`（本机 134 个 / 18M） |
-| 3 | **闸门一 · 版本一致性**：逐条比对副本与引擎侧解析到的依赖版本，不一致即中止（退出码 4），一个字节的补丁都不写 |
-| 4 | **闸门二 · 加载冒烟**：把每个副本真 `import` 一遍，加载失败的副本就地撤掉；全部失败则终止（退出码 5） |
-| 5 | 对齐 `lib/core.js` 两处目标根、`lib/index.js` 的 `patchHost()`（改前留 `.bak-envsync-*`），然后在可写副本上跑 `applyPatchesAllHosts` |
+# 2) 落地（整 scope 铺平 + 两道闸门 + 打补丁）
+bash /tmp/envsync.sh
 
-退出码：`0` 完成 / `1` 待同步 / `2` 环境未找到 / `3` 落地异常 / `4` 依赖版本不一致（已中止）/ `5` 副本全部加载不了（已中止）。
+# 3) 完全退出宿主再重新打开（插件在进程内缓存了目标根）
+```
 
-清单写在 `$DSH_HOME/dsh-purge-shadow/env-sync-manifest.json`，`--rollback` 按它精确回退（不会误删 profile 里本来就有的包）。
+先决条件只有一个：**`dsh-purge` 插件已经装在 profile 里**（`$DSH_HOME/profiles/web/node_modules/dsh-purge-community` 存在）。
 
 ---
 
-## 5. 验证
+## 4. 交给智能体执行（整段可复制）
 
-| # | 检查 | 期望 |
+把下面整段发给自己机器的智能体。它包含四步、期望输出和停止条件，不需要你再解释。
+
+```
+本机 DSH 跑在 iOS 里，dsh-purge 的补丁一直落不了盘。按下面四步做，不要跳步、不要自己改文件：
+
+【1】只读探查：这台机器有哪些补丁、叫什么、现在什么状态
+curl -fsSL https://raw.githubusercontent.com/summit-leen/dsh-purge-ios-writable-host/main/tools/patch-report.mjs -o /tmp/patch-report.mjs
+node /tmp/patch-report.mjs
+判读：
+- 宿主根是 /opt/... → 还没铺，继续第 2 步
+- 宿主根是 ~/profiles/... 且 pending 0、drifted 0 → 已经落好，直接做第 4 步
+- 宿主根是 ~/profiles/... 但 pending > 0 → 也做第 2 步
+
+【2】落地（整 scope 铺平，中途不要打开对话窗口）
+curl -fsSL https://raw.githubusercontent.com/summit-leen/dsh-purge-ios-writable-host/main/envsync.sh -o /tmp/envsync.sh
+bash /tmp/envsync.sh --check
+bash /tmp/envsync.sh
+期望看到：待铺包体 N 个（整 scope）→ [1/5] 新复制包体 N 个 → [2/5] K 条依赖，全部同版 → [3/5] 可加载 N 个 → [5/5] 统计行。
+退出码 0 才算完成；4 / 5 / 3 一律停下，不要重试，把原样输出贴回来。
+
+【3】重启宿主
+我手动上滑杀掉 app 再打开（你无法重启本 app）。
+
+【4】自检三点，任一不过就停下贴输出
+node /tmp/patch-report.mjs      # 期望：宿主根指向 ~/profiles/...，pending 0，drifted 0
+bash /tmp/envsync.sh --check    # 期望：包体 N/N，解析入口/面板入口 已对齐，退出码 0
+grep -rl 'dsh-purge' /opt/dsh/nodejs-project/node_modules/@deepseek-ai | wc -l   # 期望 0
+
+最后贴回：插件版本 / 宿主根 / [1/5] 新复制包体数 / [3/5] 可加载数 / [5/5] 统计行 / 自检三点结果。
+如果点开对话出现 "prompt section ... already registered"，立刻执行 bash /tmp/envsync.sh --rollback，并把报错发我。
+```
+
+仓库根目录还有一份 [`AGENTS.md`](./AGENTS.md)，是给智能体看的同款 runbook（含网络异常时的备用取法等细节），可以直接让它读。
+
+---
+
+## 5. 手工执行（人自己敲）
+
+不想让智能体碰，就自己按这四步走。
+
+### 5.1 探查
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/summit-leen/dsh-purge-ios-writable-host/main/tools/patch-report.mjs -o /tmp/patch-report.mjs
+node /tmp/patch-report.mjs
+```
+
+输出长这样（补丁名来自**本机插件**，不是快照，版本不同也不会错位）：
+
+```
+插件 dsh-purge-community 1.7.24
+宿主根 /home/xxx/.dsh/profiles/web/node_modules/@deepseek-ai  引擎 0.2.2-rc.4
+自检 ok  needsApply=false
+计数 applied 58/58  pending 0  na 12  skipped 1  disabled 2  missing_file 0
+
+[pending] …
+[absent] 9
+  #28  LIANGSHEN_PHASE1_KEEP_INJECT   Prompt
+```
+
+`--json` 给机器读，`--only pending,drifted` 只看没落地的。
+
+### 5.2 落地
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/summit-leen/dsh-purge-ios-writable-host/main/envsync.sh -o /tmp/envsync.sh
+bash /tmp/envsync.sh --check     # 只读：包体 x/339、两个入口是否对齐
+bash /tmp/envsync.sh             # 真正落地
+```
+
+期望输出：
+
+```
+待铺包体 339 个（整 scope）
+[1/5] 新复制包体 339 个，依赖落位 76 个，沿用现有 103 个
+[2/5] 247 条依赖，全部同版
+[3/5] 可加载 45 个
+[4/5] 对齐插件解析入口 ... core.js / index.js
+[5/5] 共 74 项，正常 64，无目标 10
+完成。若界面数字未更新，重开宿主应用后生效。
+```
+
+（项数按本机插件版本与 surface 不同会变，1.7.24 是 74 项、1.7.26 是 57 项，都是对的。）
+
+### 5.3 重启
+
+上滑杀掉 app 再打开。插件在进程内缓存了目标根，不重启不生效。
+
+### 5.4 自检
+
+```bash
+node /tmp/patch-report.mjs       # pending 0、drifted 0、宿主根指向 profile
+bash /tmp/envsync.sh --check     # 包体 N/N、两个入口已对齐、退出码 0
+grep -rl 'dsh-purge' /opt/dsh/nodejs-project/node_modules/@deepseek-ai | wc -l   # 0
+```
+
+### 5.5 行为探针（唯一能证明「运行期真的生效」的一步）
+
+补丁 #22 把单行读取上限从 2e3 抬到 1e4。造一行 6007 字符：
+
+```bash
+python3 -c "open('/tmp/probe.txt','w').write('X'*6000+'ENDMARK')"
+```
+
+用文件读取工具读它：
+
+- 读到 2000 字符截断、看不到 `ENDMARK` → 引擎还在读 `/opt`
+- **整行 6007 字符读完、末尾出现 `ENDMARK`** → 引擎读的是副本，补丁真实生效
+
+重启前后各测一次，两者对照才有意义。
+
+---
+
+## 6. 数字怎么读
+
+| 状态 | 含义 | 算失败吗 |
 |---|---|---|
-| 1 | `bash envsync.sh --check` | 0 |
-| 2 | `ls $D/@deepseek-ai \| wc -l` | 目标包数（本机 45） |
-| 3 | `grep -rl 'dsh-purge' /opt/dsh/nodejs-project/node_modules/@deepseek-ai \| wc -l` | **0**（原件没被碰） |
-| 4 | `curl -s http://127.0.0.1:3080/dsh-purge/status` | `ai_base` 指向 profile，`patches_pending: 0` |
-| 5 | 行为探针：#22 把单行读上限抬到 1e4，读一行 6007 字符，末尾 `ENDMARK` 可见 | 说明引擎真的在读副本 |
+| `applied` | 已落地 | — |
+| `pending` | 有目标可写但还没打上 | **算** |
+| `drifted` | 目标文件变了，锚点对不上（等插件更新） | **算** |
+| `absent` / `missing_file` | 本机没有那个目标文件（hooks 系列、desktop 系列、liangshen 预设等） | 不算 |
+| `unlisted` | 不落在任何自检层里（该版本/surface 不适用） | 不算 |
+| `na` | 平台不适用 | 不算 |
+| `skipped` | 条件不满足，插件主动跳过 | 不算 |
+| `disabled` | 作者主动关闭 | 不算 |
 
-第 5 条同时证明两件事：补丁在运行时生效，且引擎读的是副本。**重启前后各测一次**才有对照意义。
+两套计数口径会不一样，别当成矛盾：
 
-数字有两套口径，别混：工具 `purge_status` 只统计可写子集（`64/69`），面板按 surface 统计（`71/76`）。都是 0 pending 就对。
+- **插件自检** `applied/total`（例：`57/57`、`pending 0`）
+- **面板/接口**按 surface 统计（例：`71/76`）
+
+只要两边 `pending` 都是 0 就是对的。
 
 ---
 
-## 6. 维护
+## 7. 出问题怎么办
+
+### 退出码
+
+| 码 | 出现阶段 | 含义 | 处理 |
+|---|---|---|---|
+| 0 | 全部 | 完成 | — |
+| 1 | `--check` | 待同步 / 宿主根未解析（还没铺） | 去掉 `--check` 再跑 |
+| 2 | 运行期 | 找不到 `$DSH_HOME` 或插件目录 | 确认插件已装 |
+| 3 | 落地 | 落地阶段异常 | 停，贴输出 |
+| 4 | 闸门一 | 依赖版本与引擎不一致，**一个补丁都没写** | 停，贴输出 |
+| 5 | 闸门二 | 副本全部加载不了，**已中止** | 停，贴输出 |
+
+4 / 5 是**主动拒绝**，不是失败：脚本宁可不动，也不把宿主写到起不来。
+
+### 断网
+
+`envsync.sh` 落地成功后会把**已校验**的包缓存在 `$DSH_HOME/dsh-purge-shadow/envsync-payload.cache`；之后取不到远端会自动改用缓存，仍然按 `EXPECTED_SHA256` 校验：
+
+```
+网络不可用，改用本地缓存: ~/.dsh/dsh-purge-shadow/envsync-payload.cache
+校验: ok
+```
+
+`raw.githubusercontent.com` 抖动时也可以直接用 GitHub API 取：
+
+```bash
+curl -fsSL -H "Accept: application/vnd.github.raw" \
+  "https://api.github.com/repos/summit-leen/dsh-purge-ios-writable-host/contents/envsync.sh?ref=main" \
+  -o /tmp/envsync.sh
+```
+
+### 点开对话报 `prompt section ... already registered`
+
+说明出现了「同一个包两份实例」（混根）。一条命令回到安全态：
+
+```bash
+bash /tmp/envsync.sh --rollback
+```
+
+回滚后引擎回读 `/opt`，app 必定能启动，补丁回到 pending。然后：
+
+```bash
+ls ~/.dsh/profiles/web/node_modules/@deepseek-ai | wc -l      # 铺了没
+ls /opt/dsh/nodejs-project/node_modules/@deepseek-ai | wc -l  # 引擎侧包数
+```
+
+两个数差得多就是没铺满，重跑 `envsync.sh` 补齐（别手工删单个包）。
+
+### 宿主已经起不来
+
+看 [`docs/rescue.md`](./docs/rescue.md)：不需要宿主本身就能恢复（删两个目录 / 文件管理器 / 重装）。
+
+---
+
+## 8. 为什么必须整 scope 铺平
+
+模块解析是**就近**的，不是全局重定向。`module-redirects.mjs` 的 hook 只在「找不到」时回退到引擎：
+
+```js
+try { return nextResolve(specifier, context); }
+catch (error) {
+  if (error?.code !== 'ERR_MODULE_NOT_FOUND' || !fromEngine(packageOf(specifier))) throw error;
+  return nextResolve(specifier, { ...context, parentURL: ENGINE_PARENT });   // 找不到才回退
+}
+```
+
+于是：
+
+| 铺法 | 每个包的实例数 | 结果 |
+|---|---|---|
+| 不铺 | 1（都在 `/opt`） | 能启动，补丁全 pending |
+| **只铺一部分** | **部分包 2 份** | **`persona` 之类全局唯一注册的包撞名，会话起不来** |
+| 整 scope 全铺 | 1（都在 profile） | 能启动，补丁全绿 |
+
+`dsh-persona` 的源码注释写得很清楚：
+
+> `dsh-system-prompt` owns the global persona as its own config, and registers that section unconditionally — so this row is **scope-only**. … mounted globally it collides with the registry's own registration and fails loud.
+
+所以脚本默认整 scope 铺平；`--only-targets` 虽然还在，但**不要用**。
+
+---
+
+## 9. 维护
 
 | 触发 | 做什么 |
 |---|---|
-| 插件升级（注入被覆盖） | `bash envsync.sh`，重启 |
-| App / 引擎升级 | 先 `--rollback` 再同步，否则引擎会读旧副本 |
+| 插件升级 | 重跑 `bash /tmp/envsync.sh`，重启 |
+| App / 引擎升级 | 先 `--rollback`，再重跑（否则引擎会读旧副本） |
 | `pnpm install` / 清过 node_modules | 重跑一次 |
-| 面板突然大量 pending | `--check` 定位是入口丢了还是副本缺了 |
+| 面板突然大量 pending | 先 `--check` 定位：入口丢了还是副本缺了 |
+| 想改运行时 | 见 §10 的 `unpack-payload` / `build-payload` |
 
 ---
 
-## 7. 回滚
-
-```bash
-bash envsync.sh --rollback      # 删本次同步的包 + 还原插件两个文件
-```
-
-副本是纯拷贝，原安装树一个字节没动过；最坏回到「补丁全 pending」的起点。
-
-**宿主已经起不来时**看 [docs/rescue.md](./docs/rescue.md)：不需要宿主本身就能恢复。
-
----
-
-## 8. 目录
+## 10. 目录
 
 | 文件 | 作用 |
 |---|---|
-| `envsync.sh` | 入口：取包 → sha256 校验 → 解码 → 执行 |
-| `dist/envsync.b64` | 运行时包（gzip + base64） |
-| `tools/unpack-payload.mjs` | 从包里还原 `src/run.mjs` |
-| `tools/build-payload.mjs` | 改完源码重新打包并回写校验值 |
-| `apply.mjs` | 只跑补丁应用，不碰副本 |
-| `rebuild.sh` / `install.sh` | 旧版手工流程（heredoc 注入，本环境不可靠） |
-| `docs/methodology.md` | 逐层排查长文 |
+| `envsync.sh` | 入口：取分片 → 拼接 → sha256 校验 → 解码 → 执行（断网用缓存） |
+| `dist/envsync.b64.part1` `.part2` | 打包好的运行时（gzip + base64，分两片便于传输与校验） |
+| `tools/patch-report.mjs` | 只读：列本机补丁名称/状态/宿主根，支持 `--json` |
+| `tools/unpack-payload.mjs` | 从分片还原出 `src/run.mjs` |
+| `tools/build-payload.mjs` | 从 `src/run.mjs` 重新打包并回写 `EXPECTED_SHA256` |
+| `AGENTS.md` | 给智能体照做的 runbook |
+| `docs/rescue.md` | 宿主起不来时的救援 |
+| `docs/methodology.md` | 逐层排查长文（EPERM 定位等） |
+| `apply.mjs` / `rebuild.sh` / `install.sh` | 早期手工流程，已被 `envsync.sh` 取代 |
 
 改运行时：
 
 ```bash
 node tools/unpack-payload.mjs    # 还原 src/run.mjs
 $EDITOR src/run.mjs
-bash tools/build-payload.sh      # 重打包 + 回写 sha256
+bash tools/build-payload.sh      # 重新打包 + 回写 sha256
 ```
 
 ---
 
-## 9. 相近方案
+## 11. 实测数据（rc.4）
 
-| 路线 | 代表 | 适用 |
-|---|---|---|
-| **改解析（本项目）** | 本仓库；[ASAR 明文目录优先](https://www.electronjs.org/docs/latest/tutorial/asar-archives)、[Node loader hooks](https://nodejs.org/api/module.html) | 宿主只读、不可重签，但引擎留了「用户层优先」通道 |
-| 改文件 | [pnpm patch](https://pnpm.io/cli/patch)、[patch-package](https://github.com/ds300/patch-package) | 目标 node_modules 可写 |
-| 改安装包 | [TrollStore](https://github.com/opa334/TrollStore)、自签 IPA | 能自行签名 |
-| 改运行时 | [Frida](https://github.com/frida/frida)、[fishhook](https://github.com/facebook/fishhook) | 有注入能力 |
+| 项 | 值 |
+|---|---|
+| 副本 | 339 个包（`@deepseek-ai` 336 + `@earendil-works` 3），~116M + 依赖闭包 ~12–18M |
+| 依赖 | 247 条全部与引擎同版 |
+| 补丁 | 1.7.24：`64/69`，1.7.26：`57/57`，pending 全为 0 |
+| 引擎原件污染 | 0 |
+| 行为探针 | 6007 字符单行完整读出，结尾 `ENDMARK` 可见 |
 
 ---
 
-## 10. 许可
+## 12. 许可
 
 仅用于你**自己拥有并获授权**的本机环境。脚本按 MIT 发布，不附带任何担保。
 
