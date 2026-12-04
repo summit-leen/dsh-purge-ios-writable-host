@@ -51,6 +51,11 @@ done
 
 DSH_HOME="${DSH_HOME:-$HOME/.dsh}"
 CACHE="$DSH_HOME/dsh-purge-shadow/envsync-payload.cache"
+MANIFEST="$DSH_HOME/dsh-purge-shadow/env-sync-manifest.json"
+if [ "${1:-}" = "--rollback" ] && [ ! -f "$MANIFEST" ]; then
+  info "注意：没有同步清单（$MANIFEST），回滚不会删除任何副本。"
+  info "如需清空，手动删：$DSH_HOME/profiles/<web>/node_modules/@deepseek-ai"
+fi
 PARTS="part1 part2"
 fetch_part() {
   if [ -n "$SELF_DIR" ] && [ -f "$SELF_DIR/dist/envsync.b64.$1" ]; then
