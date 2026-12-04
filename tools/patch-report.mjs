@@ -74,7 +74,7 @@ for (const L of chk.layers || []) {
   for (const id of L.ids || []) {
     let st = "applied";
     if ((L.broken || []).includes(id)) st = "drifted";
-    else if ((L.absent || []).includes(id)) st = "missing_file";
+    else if ((L.absent || []).includes(id)) st = "absent";
     else if ((L.pending || []).includes(id)) st = "pending";
     status.set(id, st);
   }
@@ -88,7 +88,7 @@ const rows = [...byId.values()].map((p) => ({
 }));
 rows.sort((a, b) => a.id - b.id);
 
-const order = ["pending", "drifted", "missing_file", "applied", "unlisted"];
+const order = ["pending", "drifted", "absent", "applied", "unlisted"];
 const count = {};
 for (const r of rows) count[r.status] = (count[r.status] || 0) + 1;
 
@@ -114,7 +114,8 @@ if (JSON_OUT) {
   console.log(`宿主根 ${root}${readonly ? "  (只读，补丁写不进去)" : ""}  引擎 ${chk.host_version || "?"}`);
   console.log(`自检 ${chk.state || "?"}  needsApply=${chk.needsApply}`);
   const pc = chk.patch || {};
-  console.log(`计数 applied ${pc.applied ?? "-"}/${pc.total ?? "-"}  pending ${pc.partial ?? 0}  na ${pc.na ?? 0}  skipped ${pc.skipped ?? 0}  disabled ${pc.disabled ?? 0}  missing_file ${pc.missing_file ?? 0}`);
+  console.log(`插件计数 applied ${pc.applied ?? "-"}/${pc.total ?? "-"}  pending ${pc.partial ?? 0}  na ${pc.na ?? 0}  skipped ${pc.skipped ?? 0}  disabled ${pc.disabled ?? 0}  missing_file ${pc.missing_file ?? 0}`);
+  console.log("（下面按层分组的是逐条状态：absent=本机无目标文件，unlisted=不在任何层；两者都不是失败）");
   console.log("");
   for (const s of order) {
     if (ONLY && !ONLY.includes(s)) continue;
