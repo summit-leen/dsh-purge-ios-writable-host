@@ -56,7 +56,18 @@ const bases = (core.enumeratePatchAiBases({ discover: false }) || []).filter((b)
 const root = bases[0] || null;
 const meta = (() => { try { return JSON.parse(fs.readFileSync(path.join(plugin, "package.json"), "utf8")); } catch { return {}; } })();
 
-const chk = root ? await sc.selfCheck(root, DSH_HOME, {}) : { patch: {}, summary: {}, layers: [] };
+if (!root) {
+  const msg = [
+    "宿主根未解析：profile 里还没有 @deepseek-ai 副本。",
+    "说明补丁还没落地（引擎仍只读 /opt，插件无处可写）。",
+    "下一步：跑 envsync.sh --check，再跑 envsync.sh。",
+  ];
+  if (JSON_OUT) console.log(JSON.stringify({ ok: false, reason: "no_host_root", host_root: null, hint: msg }, null, 2));
+  else for (const l of msg) console.error(l);
+  process.exit(1);
+}
+
+const chk = await sc.selfCheck(root, DSH_HOME, {});
 const byId = new Map((core.ALL_PATCHES || []).map((p) => [p.id, p]));
 const status = new Map();
 for (const L of chk.layers || []) {
@@ -99,7 +110,8 @@ if (JSON_OUT) {
   console.log(JSON.stringify(payload, null, 2));
 } else {
   console.log(`插件 ${meta.name || "?"} ${meta.version || ""}`);
-  console.log(`宿主根 ${root || "(未解析)"}  引擎 ${chk.host_version || "?"}`);
+  const readonly = String(root).startsWith("/opt/");
+  console.log(`宿主根 ${root}${readonly ? "  (只读，补丁写不进去)" : ""}  引擎 ${chk.host_version || "?"}`);
   console.log(`自检 ${chk.state || "?"}  needsApply=${chk.needsApply}`);
   const pc = chk.patch || {};
   console.log(`计数 applied ${pc.applied ?? "-"}/${pc.total ?? "-"}  pending ${pc.partial ?? 0}  na ${pc.na ?? 0}  skipped ${pc.skipped ?? 0}  disabled ${pc.disabled ?? 0}  missing_file ${pc.missing_file ?? 0}`);
@@ -112,6 +124,6 @@ if (JSON_OUT) {
     for (const r of list) console.log(`  #${String(r.id).padEnd(3)} ${String(r.name).padEnd(44)} ${r.layer}`);
   }
   console.log("");
-  console.log(status.size && (count.pending || count.drifted) ? "结果: 仍有未落地项（见上）" : "结果: 全部落地");
+  console.log(count.pending || count.drifted ? "结果: 仍有未落地项（见上）" : "结果: 全部落地");
 }
 process.exit(count.pending || count.drifted ? 1 : 0);
