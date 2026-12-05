@@ -1,9 +1,9 @@
 # dsh-purge 补丁落地（iOS 只读引擎树）
 
 > 实测：DSH `0.2.2-rc.4` · iOS 内嵌引擎 · `dsh-purge-community` 1.7.24 / 1.7.26
-> 结果：`5/69 applied, 59 pending` → **`64/69 applied, 0 pending`**，只读安装树 **零字节改动**
+> 结果：1.7.24 起步 `5/69 applied, 59 pending`、1.7.26 起步 `7/57 applied, 49 pending` → 全部落地（**`58/58`**、**`57/57`**，pending 0），只读安装树 **零字节改动**
 >
-> 一句话：**不改只读的树，改「谁被读取」；但副本必须整 scope 铺平，否则同一个包会有两份实例。**
+> 总结：**不改只读的树，改「谁被读取」；但副本必须整 scope 铺平，否则同一个包会有两份实例。**
 
 ---
 
@@ -117,7 +117,7 @@ node /tmp/patch-report.mjs
 插件 dsh-purge-community 1.7.24
 宿主根 /home/xxx/.dsh/profiles/web/node_modules/@deepseek-ai  引擎 0.2.2-rc.4
 自检 ok  needsApply=false
-计数 applied 58/58  pending 0  na 12  skipped 1  disabled 2  missing_file 0
+插件计数 applied 58/58  pending 0  na 12  skipped 1  disabled 2  missing_file 0
 
 [pending] …
 [absent] 9
@@ -146,7 +146,7 @@ bash /tmp/envsync.sh             # 真正落地
 完成。若界面数字未更新，重开宿主应用后生效。
 ```
 
-（项数按本机插件版本与 surface 不同会变，1.7.24 是 74 项、1.7.26 是 57 项，都是对的。）
+（`[5/5]` 的项数按插件版本与 surface 不同会变：1.7.24 是 74 项、1.7.26 是 57 项，都是对的。）
 
 ### 5.3 重启
 
@@ -192,7 +192,7 @@ python3 -c "open('/tmp/probe.txt','w').write('X'*6000+'ENDMARK')"
 
 两套计数口径会不一样，别当成矛盾：
 
-- **插件自检** `applied/total`（例：`57/57`、`pending 0`）
+- **插件自检** `applied/total`（例：`58/58`、`57/57`、`pending 0`）
 - **面板/接口**按 surface 统计（例：`71/76`）
 
 只要两边 `pending` 都是 0 就是对的。
@@ -324,7 +324,7 @@ bash tools/build-payload.sh      # 重新打包 + 回写 sha256
 |---|---|
 | 副本 | 339 个包（`@deepseek-ai` 336 + `@earendil-works` 3），~116M + 依赖闭包 ~12–18M |
 | 依赖 | 247 条全部与引擎同版 |
-| 补丁 | 1.7.24：`64/69`，1.7.26：`57/57`，pending 全为 0 |
+| 补丁 | 1.7.24：`58/58`，1.7.26：`57/57`，pending 全为 0 |
 | 引擎原件污染 | 0 |
 | 行为探针 | 6007 字符单行完整读出，结尾 `ENDMARK` 可见 |
 
