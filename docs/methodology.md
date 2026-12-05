@@ -1,5 +1,7 @@
 # 在只读安装树上打补丁：dsh-purge 宿主补丁实战
 
+> 说明：本文写于 DSH `0.2.2-rc.1` / `dsh-purge-community` `1.7.20`，文中的计数（`3/69`、`64/69`、`8/76`）与包数（329 个 / 77.8M）均为当时值；最新口径见 README 与 `tools/patch-report.mjs`。
+
 > 环境：DSH 0.2.2-rc.1 / dsh-purge-community 1.7.20 / iOS 内嵌引擎
 > 结果：62 个 pending 补丁 → 71 项 applied，0 pending
 > 说明：全程未修改只读安装树的任何字节
@@ -490,7 +492,7 @@ rm -rf /home/dsh/.dsh/profiles/web/node_modules/@earendil-works
 
 **第三，文件被改 ≠ 代码在跑。** 必须用行为探针（比如那个 6000 字符的 `ENDMARK`）证明引擎真的加载了改过的版本，否则一切都只是磁盘上的自我安慰。
 
-### 一句话
+### 总结
 
 **不改只读的树，改「谁被读取」。** 借引擎自己的 profile 优先解析顺序，把依赖镜像到可写区，再把插件里七处硬编码的目标根指过去。
 
